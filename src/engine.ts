@@ -307,11 +307,62 @@ export function output(p: Project, tab: string) {
   return lines.join("\n");
 }
 
+// Rebuild the initial review from the untouched request. This works for
+// saved projects too and keeps private messages out of the comparison.
+export function scopeChanges(p: Project) {
+  const original = new Map(analyse(p.messages[0]).map((x) => [x.id, x]));
+  const current = new Map(p.points.map((x) => [x.id, x]));
+  function describe(item?: Point) {
+    if (!item) return "";
+    if (item.status !== "Confirmed") return item.status + " · " + item.question;
+    const detail =
+      item.kind === "Work" && item.task !== item.value
+        ? item.value + " · Task — " + item.task
+        : item.value;
+    return item.kind + " · " + detail;
+  }
+  return [...new Set([...original.keys(), ...current.keys()])].flatMap((id) => {
+    const old = original.get(id),
+      next = current.get(id);
+    const before = describe(old),
+      after = describe(next);
+    if (before === after && old?.label === next?.label) return [];
+    const label =
+      old && next && old.label !== next.label
+        ? old.label + " → " + next.label
+        : (next ?? old)!.label;
+    return [
+      {
+        id,
+        label,
+        before,
+        after,
+        change: !old ? "Added" : !next ? "Removed" : "Updated",
+      },
+    ];
+  });
+}
+
+export function changeSummary(p: Project, rows = scopeChanges(p)) {
+  return [
+    p.title + " — Changes since the original request",
+    ...rows.map((row) =>
+      [
+        row.change + " · " + row.label,
+        row.before && "Before — " + row.before,
+        row.after && "Now — " + row.after,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+  ].join("\n\n");
+}
+
 function clauses(text: string) {
   const pieces: { s: string; span: Source }[] = [];
   // Keep numeric separators and URLs intact. Positions refer to the untouched request.
   const split =
-    /(?:[.!?](?=\s|$)|[\n;•]|,\s+(?=(?:but |we |I |no |not |maybe |please |just add |add |include |without |don't |don’t |launch |and (?:a |an |we |the |please )|budget |if possible,))|\s+(?:but|however|and(?=\s+(?:no |not |maybe |we |I |without |don't |don’t |if possible |possibly |go live |launch |our budget |please |just add )))(?:\s+|$))/gi;
+    /(?:[.!?](?=\s|$)|[\n;•]|,\s+(?=(?:but |we |I |no |not |maybe |please |just (?:add|link) |add |include |without |don't |don’t |launch |and (?:a |an |we |the |please )|budget |if possible,))|\s+(?:but|however|and(?=\s+(?:no |not |maybe |we |I |without |don't |don’t |if possible |possibly |go live |launch |our budget |please |just add )))(?:\s+|$))/gi;
   let start = 0;
   function add(end: number) {
     const raw = text.slice(start, end),
@@ -333,21 +384,99 @@ function clauses(text: string) {
   return pieces;
 }
 
-// Compare unambiguous month-name dates without guessing a year or a numeric locale.
-function dateKey(raw: string) {
+// Parse calendar dates without relying on the browser's locale or date rollover.
+function calendar(raw: string) {
+  const iso = /^(\d{4})-(\d\d?)-(\d\d?)$/.exec(raw);
   const parts = raw
     .toLowerCase()
-    .replace(/(\d)(?:st|nd|rd|th)\b/g, "$1")
+    .replace(/(\d)(st|nd|rd|th)\b/g, "$1")
     .replace(/[.,]/g, "")
     .split(/\s+/);
-  const month = "jan feb mar apr may jun jul aug sep oct nov dec"
-    .split(" ")
-    .findIndex((m) => parts.some((word) => word.slice(0, 3) === m));
-  const day = parts.find((x) => /^\d{1,2}$/.test(x));
-  const year = parts.find((x) => /^\d{4}$/.test(x)) || "";
-  return month >= 0 && day
-    ? year + "-" + (month + 1) + "-" + Number(day)
-    : raw.toLowerCase();
+  const month = iso
+    ? Number(iso[2])
+    : 1 +
+      "jan feb mar apr may jun jul aug sep oct nov dec"
+        .split(" ")
+        .findIndex((m) => parts.some((word) => word.slice(0, 3) === m));
+  const day = Number(iso ? iso[3] : parts.find((x) => /^\d{1,2}$/.test(x)));
+  const year = iso ? iso[1] : parts.find((x) => /^\d{4}$/.test(x));
+  if (!iso && !month) return null;
+  // A yearless 29 February needs clarification even though it can be valid.
+  const y = year ? Number(year) : 2000;
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const limit = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
+    month
+  ];
+  const valid = year !== "0000" && day > 0 && day <= limit;
+  return {
+    key: [year, month, day].join("-"),
+    valid,
+    needsYear: !year && month === 2 && day === 29,
+  };
+}
+function dateKey(raw: string) {
+  return calendar(raw)?.key ?? raw.toLowerCase();
+}
+function dateWarning(raw: string) {
+  if (/\d[/.]\d/.test(raw))
+    return (
+      "What launch date did you mean by " +
+      raw +
+      "? Please spell out the month."
+    );
+  const date = calendar(raw);
+  if (date && !date.valid)
+    return raw + " is not a valid calendar date. When should we launch?";
+  if (date?.needsYear)
+    return "Which year do you mean for the 29 February launch?";
+  return "";
+}
+// Preserve character positions, but ignore dates and feature names in URL paths.
+function maskUrls(text: string) {
+  return text.replace(/https?:\/\/\S+/gi, (url) => " ".repeat(url.length));
+}
+function datesIn(text: string) {
+  return [...maskUrls(text).matchAll(datePattern)];
+}
+function reviewDates(deadline: Point, dates: Map<string, string>) {
+  if (dates.size === 1) {
+    const date = [...dates.values()][0];
+    deadline.value = "Launch — " + date;
+    const warning = dateWarning(date);
+    if (warning) {
+      deadline.status = "Unclear";
+      deadline.question = warning;
+    }
+  }
+  if (dates.size > 1) {
+    deadline.status = "Unclear";
+    deadline.label = "Conflicting launch dates";
+    deadline.question =
+      [...dates.values()].map(dateWarning).find(Boolean) ||
+      "Which launch date should we use, " +
+        [...dates.values()].map(cap).join(" or ") +
+        "?";
+    deadline.priority = 1;
+  }
+}
+export function launchChoices(p: Project, item: Point) {
+  const choices = new Map<string, { date: string; source: Source }>();
+  if (item.id !== "deadline" || item.status !== "Unclear") return [];
+  for (const source of item.evidence) {
+    const sentence = quote(p, source);
+    if (no.test(sentence)) continue;
+    for (const match of datesIn(sentence)) {
+      const date = match[0],
+        key = dateKey(date);
+      if (!calendar(date) || dateWarning(date) || choices.has(key)) continue;
+      const start = source.start + match.index!;
+      choices.set(key, {
+        date,
+        source: { message: source.message, start, end: start + date.length },
+      });
+    }
+  }
+  return [...choices.values()];
 }
 
 export function analyse(text: string): Point[] {
@@ -602,9 +731,7 @@ export function analyse(text: string): Point[] {
         item.link = (external.test(s) || !!orderingUrl(s)) && !omit;
       put(item);
     }
-    const foundDates = [
-      ...s.replace(/https?:\/\/\S+/gi, "").matchAll(datePattern),
-    ].map((m) => m[0]);
+    const foundDates = datesIn(s).map((m) => m[0]);
     const isLaunch =
       launch.test(s) ||
       (/\bby \w/i.test(s) && !supplying && foundDates.length > 0) ||
@@ -621,11 +748,7 @@ export function analyse(text: string): Point[] {
         foundDates.length
           ? "Launch — " + foundDates.join(" or ")
           : "Launch date",
-        foundDates.length &&
-          !excluded &&
-          !vague.test(s) &&
-          !s.endsWith("?") &&
-          !foundDates.some((d) => /\d[/.]\d/.test(d))
+        foundDates.length && !excluded && !vague.test(s) && !s.endsWith("?")
           ? "Confirmed"
           : "Unclear",
         "Detail",
@@ -704,17 +827,7 @@ export function analyse(text: string): Point[] {
       );
   }
   const deadline = map.get("deadline");
-  if (deadline && dates.size === 1)
-    deadline.value = "Launch — " + [...dates.values()][0];
-  if (deadline && dates.size > 1) {
-    deadline.status = "Unclear";
-    deadline.label = "Conflicting launch dates";
-    deadline.question =
-      "Which launch date should we use, " +
-      [...dates.values()].map(cap).join(" or ") +
-      "?";
-    deadline.priority = 1;
-  }
+  if (deadline) reviewDates(deadline, dates);
   function missing(id: string, label: string) {
     if (!map.has(id)) put(point(id, label, label, "Missing", "Detail"));
   }
@@ -812,11 +925,11 @@ export function propose(p: Project, old: Point, text: string) {
     )
       ? "Unclear"
       : "Confirmed";
-  if (
-    old.id === "deadline" &&
-    ([...message.matchAll(datePattern)].length !== 1 || omit)
-  )
-    status = "Unclear";
+  const dates = new Map<string, string>();
+  if (old.id === "deadline") {
+    for (const [raw] of datesIn(message)) dates.set(dateKey(raw), raw);
+    if (!dates.size || omit) status = "Unclear";
+  }
 
   if (old.id === "url" && !orderingUrl(message)) status = "Unclear";
   if (
@@ -840,8 +953,6 @@ export function propose(p: Project, old: Point, text: string) {
       message,
     )
   )
-    status = "Unclear";
-  if (old.id === "deadline" && /\d{1,2}[/.]\d{1,2}/.test(message))
     status = "Unclear";
   const link =
     old.id === "ordering" &&
@@ -873,7 +984,6 @@ export function propose(p: Project, old: Point, text: string) {
   )
     status = "Unclear";
   if (old.id === "url" && orderingUrl(message)) value = orderingUrl(message);
-  if (old.id === "deadline") value = "Launch date — " + tidy(message);
   if (
     old.id === "ordering" &&
     /\b(?:just (?:the )?menu|menu only|only show the menu|just show the menu|skip it|leave it out|no button)\b/i.test(
@@ -901,7 +1011,7 @@ export function propose(p: Project, old: Point, text: string) {
     )
   )
     task = "Enable on-site ordering";
-  const item = {
+  const item: Point = {
     ...old,
     label: old.id === "deadline" ? "Launch date" : old.label,
     value,
@@ -914,6 +1024,7 @@ export function propose(p: Project, old: Point, text: string) {
     edited: false,
     question: questionFor(old.id, old.label),
   };
+  if (old.id === "deadline") reviewDates(item, dates);
   return item;
 }
 export function accept(p: Project, item: Point, text: string) {
@@ -928,33 +1039,58 @@ export function replyOptions(
   text: string,
 ): Point[] {
   const message = text.trim();
-  const chunks = clauses(message);
-  if (chunks.length < 2) return [propose(project, selected, message)];
-  const parts = chunks.map(({ s, span }) => {
-    const matched = analyse(s).filter(
-      (p) =>
-        p.evidence.length &&
-        ["deadline", "content", "budget", "approval", "ordering"].includes(
-          p.id,
-        ),
+  const groups = new Map<
+    string,
+    { target: Point; evidence: Source[]; parsed: Point[] }
+  >();
+  for (const { s, span } of clauses(message)) {
+    const hits = analyse(maskUrls(s)).filter(
+      (x) =>
+        x.evidence.length &&
+        (["deadline", "content", "budget", "approval"].includes(x.id) ||
+          rules.some((r) => r[0] === x.id)),
     );
-    const explicit =
-      matched.length === 1 &&
-      project.points.find((p) => p.id === matched[0].id);
-    const target = explicit || selected;
-    return { s, span: { ...span, message: project.messages.length }, target };
-  });
-  if (!parts.some((c) => c.target.id === selected.id)) {
-    return [{ ...propose(project, selected, message), status: "Unclear" }];
+    // Short answers such as "Yes" and bare URLs belong to the chosen question.
+    // Keep "menu only" as an answer to the ordering question.
+    if (
+      selected.id === "ordering" &&
+      /^(?:menu only|just (?:show )?the menu|only (?:show )?the menu)\b/i.test(
+        s,
+      )
+    )
+      hits.length = 0;
+    for (const hit of hits.length ? hits : [undefined]) {
+      const id = hit?.id ?? selected.id;
+      const target = project.points.find((x) => x.id === id) ?? hit ?? selected;
+      const group = groups.get(id) ?? { target, evidence: [], parsed: [] };
+      group.evidence.push({ ...span, message: project.messages.length });
+      if (hit) group.parsed.push(hit);
+      groups.set(id, group);
+    }
   }
-  const ids = [...new Set([selected.id, ...parts.map((c) => c.target.id)])];
-  if (ids.length === 1) return [propose(project, selected, message)];
-  return ids.map((id) => {
-    const group = parts.filter((c) => c.target.id === id);
-    const wording = group.map((c) => c.s).join(" ");
-    const p = propose(project, group[0].target, wording);
-    return { ...p, evidence: group.map((c) => c.span) };
+  if (!groups.size) return [propose(project, selected, message)];
+  const options = [...groups.values()].map(({ target, evidence, parsed }) => {
+    const wording = evidence
+      .map((s) => message.slice(s.start, s.end))
+      .join(" ");
+    const feature = rules.some((r) => r[0] === target.id);
+    // Use the individual feature's wording rather than turning the whole
+    // sentence into a task when it names several deliverables.
+    const candidate =
+      feature && target.id !== "ordering" && parsed.length
+        ? { ...parsed[0], checked: false }
+        : propose(project, target, wording);
+    if (
+      feature &&
+      parsed.some((x) => x.kind !== parsed[0].kind || x.status !== "Confirmed")
+    ) {
+      candidate.status = "Unclear";
+      candidate.question = questionFor(target.id, target.label);
+    }
+    return { ...candidate, evidence };
   });
+  const main = options.find((x) => x.id === selected.id);
+  return main ? [main, ...options.filter((x) => x !== main)] : options;
 }
 export function approveSelected(
   project: Project,

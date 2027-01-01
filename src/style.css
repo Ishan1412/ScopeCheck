@@ -1224,3 +1224,83 @@ pre {
 dialog .inlineCheck {
   font-weight: 600;
 }
+
+.compareBtn {
+  gap: 0.28rem;
+}
+.dateChoices {
+  background: #f6f4ff;
+  border-radius: 12px;
+  padding: 1rem;
+  margin-top: 1rem;
+}
+.dateChoices p,
+.partQuote {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0.35rem 0 0.7rem;
+}
+.dateChoices button[aria-pressed="true"] {
+  background: var(--deep);
+  color: white;
+}
+.inlineCheck:has(.topicTag) {
+  flex-wrap: wrap;
+}
+.topicTag,
+.changeTag {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--deep);
+  background: var(--pale);
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+}
+.changes {
+  margin-top: 1rem;
+  list-style: none;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.changes li {
+  border-top: 1px solid var(--line);
+  padding: 0.95rem 0;
+}
+.changes li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.changes li div {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+.changes p {
+  margin: 0.45rem 0 0;
+  font-size: 0.94rem;
+  line-height: 1.5;
+}
+.changes b {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-right: 0.3rem;
+}
+.changeTag.Added {
+  background: #e0f6ed;
+  color: #11654e;
+}
+.changeTag.Removed {
+  background: #fff0ec;
+  color: #9e3e2c;
+}
+@media (max-width: 720px) {
+  .compareBtn span {
+    display: none;
+  }
+  .compareBtn {
+    padding-inline: 0.25rem;
+  }
+  .projectTools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}

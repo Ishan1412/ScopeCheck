@@ -260,3 +260,101 @@ test("Edit the follow-up message and keep private files separate from exports", 
   await click("Download .txt");
   assert.match(downloaded(), /-brief\.txt$/);
 });
+
+test("Mixed reply preview lets me include the gallery and leave the blog and date alone", async (t) => {
+  const { d, all, click } = await boot(t);
+  await click("Add reply");
+  await click("Try a mixed reply");
+  await click("Preview changes");
+  const extra = all(".extraTopic input[type=checkbox]");
+  assert.equal(extra.length, 3);
+  assert.equal(all(".topicTag").length, 2);
+  assert.ok(extra.every((x) => !x.checked));
+  await click(extra[0]);
+  assert.match(d.querySelector(".diff").textContent, /gallery/i);
+  await click("Approve changes");
+  assert.equal(all(".history blockquote").length, 1);
+  await click("Project brief");
+  const result = d.querySelector(".output").textContent;
+  assert.match(result, /gallery/i);
+  assert.match(result, /Ordering URL/);
+  assert.doesNotMatch(result, /blog|12 March/i);
+  await click("Checklist4");
+  assert.equal(all(".task").length, 4);
+});
+
+test("A different topic needs explicit approval and keeps the original question", async (t) => {
+  const { d, click, fill } = await boot(t);
+  await click("Add reply");
+  await fill("dialog textarea", "Add a gallery.");
+  await click("Preview changes");
+  assert.equal(d.querySelector("dialog .primary").disabled, true);
+  await click(d.querySelector("dialog input[type=checkbox]"));
+  await click("Approve changes");
+  await click("Questions3");
+  assert.match(d.querySelector(".question").textContent, /existing service/);
+});
+
+test("Pick a launch date with its own evidence, undo the choice and keep it open", async (t) => {
+  const { d, click, all, fill } = await boot(t, false);
+  await fill(
+    "#start-request",
+    "Build a website. Launch on 12 January or 22 January.",
+  );
+  await click("Review request");
+  const conflict = () =>
+    all(".finding").find((x) =>
+      x.textContent.includes("Conflicting launch dates"),
+    );
+  await click(conflict());
+  await click("22 January");
+  await click("Keep open");
+  assert.equal(d.querySelector("dialog select").value, "Unclear");
+  await click("22 January");
+  await click("Save changes");
+  const agreed = all(".finding").find((x) =>
+    x.textContent.includes("Launch — 22 January"),
+  );
+  assert.equal(agreed.querySelector(".quote").textContent, "“22 January”");
+  await click(agreed);
+  await click("Show in context");
+  assert.equal(d.activeElement.textContent, "22 January");
+  await click("Back to item");
+  await click("Undo");
+  assert.ok(conflict());
+});
+
+test("An impossible launch date stays in the question list after preview and approval", async (t) => {
+  const { d, all, click, fill } = await boot(t);
+  await click("Add reply");
+  await fill("dialog select", "deadline");
+  await fill("dialog textarea", "31 April 2027");
+  await click("Preview changes");
+  assert.equal(d.querySelector("dialog select").value, "Unclear");
+  await click("Approve changes");
+  await click("Questions3");
+  assert.ok(
+    all(".question").some((q) => q.textContent.includes("valid calendar date")),
+  );
+});
+
+test("Copy only the changes since intake, including the URL dependency", async (t) => {
+  const { d, all, click, copied } = await boot(t);
+  await click("Compare scope");
+  assert.match(d.querySelector("dialog").textContent, /scope matches/);
+  await click("Done");
+  await click("Add reply");
+  await click("Use link example");
+  await click("Preview changes");
+  await click("Approve changes");
+  await click("Compare scope");
+  assert.equal(all(".changes li").length, 2);
+  await click("Copy changes");
+  assert.match(copied(), /Updated · Online ordering/);
+  assert.match(copied(), /Added · Ordering URL/);
+  assert.doesNotMatch(copied(), /send the photos|already take orders/);
+  await click("Done");
+  await click("Undo");
+  await click("Compare scope");
+  assert.equal(all(".changes li").length, 0);
+});

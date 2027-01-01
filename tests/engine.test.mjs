@@ -5,6 +5,10 @@ import assert from "node:assert/strict";
 import { requests } from "./requests.mjs";
 import {
   analyse,
+  scopeChanges,
+  changeSummary,
+  replace,
+  launchChoices,
   tasks,
   questions,
   start,
@@ -208,4 +212,166 @@ test("Reject malformed session files, duplicate IDs and invalid offsets", () => 
     change(file.project);
     assert.throws(() => restore(JSON.stringify(file)));
   }
+});
+
+test("New work and exclusions in a reply stay separate from the order button", () => {
+  const p = start(sampleText);
+  const text =
+    "Link to our ordering page. Add a gallery. No blog. Launch on 12 March.";
+  const options = replyOptions(p, get(p, "ordering"), text);
+  assert.deepEqual(
+    options.map((x) => x.id),
+    ["ordering", "gallery", "blog", "deadline"],
+  );
+  const approved = approveSelected(p, options.slice(0, 3), text);
+  assert.equal(get(approved, "ordering").kind, "Work");
+  assert.equal(get(approved, "url").status, "Missing");
+  assert.equal(get(approved, "blog").kind, "Exclusion");
+  assert.equal(get(approved, "deadline").status, "Unclear");
+  assert.equal(
+    quote(approved, get(approved, "gallery").evidence[0]),
+    "Add a gallery.",
+  );
+  assert.deepEqual(
+    tasks(approved.points).map((t) => t.id),
+    ["site", "menu", "ordering", "gallery"],
+  );
+  assert.equal(get(p, "gallery"), undefined);
+});
+
+test("A reply about another topic never overwrites ordering", () => {
+  const p = start(sampleText);
+  const text = "Add a gallery and a contact form.";
+  const options = replyOptions(p, get(p, "ordering"), text);
+  assert.deepEqual(options.map((x) => x.id).sort(), ["contact", "gallery"]);
+  const next = approveSelected(p, options, text);
+  assert.equal(get(next, "ordering"), get(p, "ordering"));
+  assert.equal(get(next, "contact").task, "Add a contact form");
+});
+
+test("Repeated, conflicting instructions are left open with both sources", () => {
+  const p = start(sampleText);
+  const text = "Add a gallery. No gallery.";
+  const options = replyOptions(p, get(p, "ordering"), text);
+  assert.equal(options.length, 1);
+  assert.equal(options[0].status, "Unclear");
+  const next = approveSelected(p, options, text);
+  assert.deepEqual(
+    get(next, "gallery").evidence.map((s) => quote(next, s)),
+    ["Add a gallery.", "No gallery."],
+  );
+  assert.deepEqual(tasks(next.points), tasks(p.points));
+});
+
+test("URL paths do not create requested features or launch dates", () => {
+  const p = start(sampleText);
+  const text =
+    "Use our link https://cafe.example/blog/2027-11-01. Launch on 14 March.";
+  const options = replyOptions(p, get(p, "ordering"), text);
+  assert.deepEqual(
+    options.map((x) => x.id),
+    ["ordering", "deadline"],
+  );
+  assert.equal(
+    get(approveSelected(p, options, text), "url").value,
+    "https://cafe.example/blog/2027-11-01",
+  );
+});
+
+test("Check named and ISO dates for calendar errors in requests and replies", () => {
+  for (const raw of [
+    "31 April 2027",
+    "February 30",
+    "2027-02-29",
+    "29 February 1900",
+    "2028-00-02",
+    "2027-03-00",
+    "2027-13-09",
+  ]) {
+    const p = start("Launch on " + raw + ".");
+    const item = get(p, "deadline");
+    for (const d of [item, propose(p, item, raw)]) {
+      assert.equal(d.status, "Unclear", raw);
+      assert.match(d.question, /valid calendar date/);
+    }
+    assert.deepEqual(launchChoices(p, item), []);
+  }
+  for (const raw of [
+    "28 February 2027",
+    "29 February 2000",
+    "2028-02-29",
+    "March 31st, 2027",
+  ])
+    assert.equal(
+      get(start("Launch on " + raw + "."), "deadline").status,
+      "Confirmed",
+      raw,
+    );
+  assert.match(
+    get(start("Launch by 29 Feb."), "deadline").question,
+    /Which year/,
+  );
+});
+
+test("Choose only distinct possible dates and preserve their exact offsets", () => {
+  const p = start(
+    "Launch on 31 April 2027 or 12 May 2027. Launch by 2027-05-12. Launch by 18 May 2027.",
+  );
+  const choices = launchChoices(p, get(p, "deadline"));
+  assert.deepEqual(
+    choices.map((x) => x.date),
+    ["12 May 2027", "18 May 2027"],
+  );
+  for (const x of choices) assert.equal(quote(p, x.source), x.date);
+});
+
+test("A disputed date in a reply points to the reply and ignores a rejected option", () => {
+  const p = start(sampleText);
+  const msg =
+    "Launch on 12 January. Launch on 22 January. Do not launch on 25 January.";
+  const next = approveSelected(
+    p,
+    replyOptions(p, get(p, "deadline"), msg),
+    msg,
+  );
+  const item = get(next, "deadline");
+  assert.equal(item.status, "Unclear");
+  const choices = launchChoices(next, item);
+  assert.deepEqual(
+    choices.map((x) => quote(next, x.source)),
+    ["12 January", "22 January"],
+  );
+  assert.ok(choices.every((x) => x.source.message === 1));
+});
+
+test("Compare scope after reopening without counting completion or private messages", () => {
+  const p = start(sampleText);
+  const done = replace(p, "menu", { ...get(p, "menu"), checked: true });
+  assert.deepEqual(scopeChanges(done), []);
+  const msg = "Link to our ordering page. Add a gallery. No blog.";
+  const options = replyOptions(done, get(done, "ordering"), msg);
+  const next = approveSelected(done, options.slice(0, 2), msg);
+  const saved = restore(snapshot(next));
+  assert.deepEqual(scopeChanges(saved), scopeChanges(next));
+  assert.deepEqual(
+    scopeChanges(saved).map((x) => x.id),
+    ["ordering", "url", "gallery"],
+  );
+  assert.doesNotMatch(changeSummary(saved), /No blog|send the photos|ASAP/i);
+  assert.match(changeSummary(saved), /Before .*Unclear/);
+  assert.match(changeSummary(saved), /Added · Ordering URL/);
+  assert.deepEqual(
+    scopeChanges(replace(p, "menu", null)).map((x) => x.change),
+    ["Removed"],
+  );
+});
+
+test("A task wording change is visible even if the brief wording stays the same", () => {
+  const p = start(sampleText);
+  const next = replace(p, "menu", {
+    ...get(p, "menu"),
+    task: "Show menu in two columns",
+  });
+  assert.match(changeSummary(next), /Show menu in two columns/);
+  assert.equal(scopeChanges(next).length, 1);
 });

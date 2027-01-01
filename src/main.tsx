@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   CircleHelp,
+  GitCompareArrows,
   Undo2,
   Redo2,
   Printer,
@@ -26,7 +27,16 @@ import {
 } from "lucide-react";
 import { Badge, Logo, ItemIcon, Plane } from "./visuals";
 import { EditPoint, Dialog, Help, Reply, NewBrief } from "./Dialogs";
-import { point, tasks, questions, quote, output, replace } from "./engine.ts";
+import {
+  scopeChanges,
+  changeSummary,
+  point,
+  tasks,
+  questions,
+  quote,
+  output,
+  replace,
+} from "./engine.ts";
 import type { Point, Project, Status, Source } from "./engine.ts";
 import "./style.css";
 import Intake from "./Intake";
@@ -35,6 +45,7 @@ import { snapshot, saveFile, clientNote } from "./project.ts";
 const tabs = ["Review", "Project brief", "Checklist", "Questions"] as const;
 type Tab = (typeof tabs)[number];
 type Modal =
+  | "Compare"
   | "Note"
   | "Save"
   | "New"
@@ -114,6 +125,7 @@ function App() {
   const [title, rename] = useState("");
   const textRef = useRef<HTMLDivElement>(null);
   const timer = useRef<number>();
+  const changes = modal === "Compare" ? scopeChanges(p) : [];
   const list = tasks(p.points),
     top = questions(p.points);
   const visible = p.points.filter(
@@ -414,6 +426,14 @@ function App() {
               onClick={() => move(false)}
             >
               <Redo2 />
+            </button>
+            <button
+              className="quiet compareBtn"
+              aria-label="Compare scope"
+              onClick={() => show("Compare")}
+            >
+              <GitCompareArrows />
+              Compare<span> scope</span>
             </button>
             <button
               className="secondary exportBtn"
@@ -841,6 +861,63 @@ function App() {
             notify("Brief and checklist updated");
           }}
         />
+      )}
+      {modal === "Compare" && (
+        <Dialog title="Changes since the original request" close={close}>
+          {changes.length ? (
+            <>
+              <p>
+                Compare the first review with the current brief. Ticking off a
+                task leaves the scope unchanged.
+              </p>
+              <ol className="changes">
+                {changes.map((row) => (
+                  <li key={row.id}>
+                    <div>
+                      <span className={"changeTag " + row.change}>
+                        {row.change}
+                      </span>
+                      <strong>{row.label}</strong>
+                    </div>
+                    {row.before && (
+                      <p>
+                        <b>Before</b> {row.before}
+                      </p>
+                    )}
+                    {row.after && (
+                      <p>
+                        <b>Now</b> {row.after}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              <p className="muted">
+                Review the wording before sharing. The summary only includes
+                changed decisions.
+              </p>
+            </>
+          ) : (
+            <p>
+              The scope matches the first review. Approve a reply or edit a
+              detail to see changes here.
+            </p>
+          )}
+          <footer>
+            <button className="secondary" onClick={close}>
+              Done
+            </button>
+            {!!changes.length && (
+              <button
+                className="primary"
+                onClick={() => copy(changeSummary(p, changes))}
+              >
+                <Copy />
+                Copy changes
+              </button>
+            )}
+          </footer>
+        </Dialog>
       )}
       {modal === "Note" && <ClientMessage p={p} close={close} copy={copy} />}
       {modal === "Save" && (

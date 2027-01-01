@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   approveSelected,
+  launchChoices,
   examples,
   start,
   quote,
@@ -321,6 +322,7 @@ export function EditPoint({
 }: EditProps) {
   const [draft, set] = useState(item);
   const [confirm, ask] = useState(false);
+  const dates = launchChoices(project, item);
   const isNew = !project.points.some((x) => x.id === item.id);
   return (
     <Dialog title={isNew ? "Add a detail" : "Review detail"} close={close}>
@@ -362,6 +364,48 @@ export function EditPoint({
               <MessageCircle />
               Record client reply
             </button>
+          )}
+          {!!dates.length && (
+            <section className="dateChoices">
+              <strong>Has the client confirmed a date?</strong>
+              <p>
+                Choose the agreed date or leave the question open. Save changes
+                to update the brief.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {dates.map(({ date, source }) => (
+                  <button
+                    key={date}
+                    type="button"
+                    className="exampleBtn"
+                    aria-pressed={
+                      draft.status === "Confirmed" &&
+                      draft.evidence[0]?.start === source.start &&
+                      draft.evidence[0]?.message === source.message
+                    }
+                    onClick={() =>
+                      set({
+                        ...draft,
+                        label: "Launch date",
+                        kind: "Detail",
+                        status: "Confirmed",
+                        value: "Launch — " + date,
+                        evidence: [source],
+                      })
+                    }
+                  >
+                    {date}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="textBtn"
+                  onClick={() => set(item)}
+                >
+                  Keep open
+                </button>
+              </div>
+            </section>
           )}
           <Fields item={draft} set={set} />
           {draft.status === "Confirmed" && !item.evidence.length && (
@@ -456,14 +500,14 @@ export function Reply({
             if (text.trim()) {
               const [first, ...others] = replyOptions(project, selected, text);
               set(first);
-              main(true);
+              main(first.id === selected.id);
               setExtras(others.map((point) => ({ point, active: false })));
             }
           }}
         >
           <p>
-            Choose the main topic. Put other answers in separate sentences to
-            review them together.
+            Choose the main topic. Put new requests and exclusions in separate
+            sentences so you can review them individually.
           </p>
           <label>
             Related detail
@@ -513,6 +557,17 @@ export function Reply({
               <button
                 type="button"
                 className="exampleBtn"
+                onClick={() =>
+                  setText(
+                    "Link to our ordering page. Add a gallery. No blog. Launch on 12 March.",
+                  )
+                }
+              >
+                Try a mixed reply
+              </button>
+              <button
+                type="button"
+                className="exampleBtn"
                 onClick={() => setText("Leave the order button off for now.")}
               >
                 Use removal example
@@ -540,7 +595,13 @@ export function Reply({
             Check the interpretation below. You can change the wording or leave
             the decision open.
           </p>
-          {!!extras.length && (
+          {draft.id !== selected.id && (
+            <p className="note">
+              This reply mentions other topics. Select the changes you want.{" "}
+              {selected.label} will stay as it is.
+            </p>
+          )}
+          {(!!extras.length || draft.id !== selected.id) && (
             <label className="inlineCheck">
               <input
                 type="checkbox"
@@ -548,7 +609,17 @@ export function Reply({
                 onChange={(e) => main(e.target.checked)}
               />
               Apply {draft.label}
+              {!project.points.some((x) => x.id === draft.id) && (
+                <span className="topicTag">New topic</span>
+              )}
             </label>
+          )}
+          {!!extras.length && (
+            <p className="partQuote">
+              {draft.evidence
+                .map((s) => text.trim().slice(s.start, s.end))
+                .join(" ")}
+            </p>
           )}
           {includeMain && <Fields item={draft} set={set} preview />}
           {extras.map(({ point, active }, index) => {
@@ -568,6 +639,9 @@ export function Reply({
                     onChange={(e) => change(point, e.target.checked)}
                   />
                   Apply {point.label}
+                  {!project.points.some((x) => x.id === point.id) && (
+                    <span className="topicTag">New topic</span>
+                  )}
                 </label>
                 <p>
                   {point.evidence
@@ -669,6 +743,11 @@ export function Help({ close }: { close: () => void }) {
         Copy up to three questions at a time. Add the client’s reply to one
         topic. Check any other recognised answers you want to include, then
         approve or reject the preview.
+      </p>
+      <p>
+        Open a conflicting launch date to choose an agreed date. Use{" "}
+        <b>Compare scope</b> to see how the current brief differs from the
+        original review.
       </p>
       <p className="note">
         <LockKeyhole />
